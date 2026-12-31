@@ -208,6 +208,22 @@ class BotEngine(QObject):
         self.scheduler.window_lost.connect(self._on_window_lost)
         self.scheduler.set_window_check_fn(self._is_window_alive)
 
+        # DSH 文件桥与门控循环（仅在实例配置 dsh.enabled=true 时启用）
+        self._dsh_cycle = None
+        self._dsh_bridge = None
+        dsh_cfg = getattr(self.config, "dsh", None)
+        if dsh_cfg is not None and bool(getattr(dsh_cfg, "enabled", False)):
+            try:
+                from core.dsh_cycle import DshCycle
+                from core.dsh_bridge import DshBridge
+
+                self._dsh_cycle = DshCycle(self)
+                self._dsh_bridge = DshBridge(self)
+                self._dsh_bridge.start()
+                logger.info(f"[DSH] bridge enabled for instance={self.instance_id}")
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(f"[DSH] bridge init failed: {exc}")
+
     def _qq_resource_recovery_allowed(self) -> bool:
         """资源弹窗恢复受现有自动恢复、窗口重启开关及重启次数限制控制。"""
         restart = self.config.tasks.get("restart")
@@ -2357,6 +2373,13 @@ class BotEngine(QObject):
     # ============================================================
     # 异步 Task Runner 方法
     # ============================================================
+
+    def _run_task_dsh_cycle(self, ctx: TaskContext) -> TaskResult:
+        """DSH 门控循环步骤（由 DSH 命令触发）。"""
+        cycle = self._dsh_cycle
+        if cycle is None:
+            return TaskResult(success=False, error="DSH 循环控制器未初始化")
+        return cycle.handle_task(ctx)
 
     def _run_task_main(self, ctx: TaskContext) -> TaskResult:
         """主农场任务：弹窗→收获→维护→播种→扩建→升级→礼品"""

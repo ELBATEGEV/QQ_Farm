@@ -218,6 +218,16 @@ class LandProfileConfig(BaseModel):
     exp: str = ""
 
 
+class DshConfig(BaseModel):
+    """DSH 对话控制与门控循环配置。"""
+    enabled: bool = False
+    friend_name: str = "火华"
+    friend_check_interval_seconds: int = 7200
+    friend_reminder_before_seconds: int = 1800
+    own_reminder_offset_seconds: int = 5
+    seed_rule: str = "shop_first_column_highest_quality"
+
+
 class LandConfig(BaseModel):
     profile: LandProfileConfig = Field(default_factory=LandProfileConfig)
     plots: list[dict] = []  # [{plot_id, level, maturity_countdown, need_upgrade, need_planting}]
@@ -240,6 +250,7 @@ class AppConfig(BaseModel):
     cross_instance: CrossInstanceConfig = Field(default_factory=CrossInstanceConfig)
     recovery: RecoveryConfig = Field(default_factory=RecoveryConfig)
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
+    dsh: DshConfig = Field(default_factory=DshConfig)
 
     _config_path: str = ""
 
@@ -319,6 +330,10 @@ class AppConfig(BaseModel):
     def get_default_tasks() -> dict[str, TaskScheduleItemConfig]:
         """获取默认任务配置"""
         return {
+            "dsh_cycle": TaskScheduleItemConfig(
+                enabled=False, priority=1, trigger=TaskTriggerType.INTERVAL,
+                interval_seconds=30, failure_interval_seconds=10,
+            ),
             "main": TaskScheduleItemConfig(
                 enabled=True, priority=10, trigger=TaskTriggerType.INTERVAL,
                 interval_seconds=60, failure_interval_seconds=30,

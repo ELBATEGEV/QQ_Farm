@@ -53,6 +53,7 @@ def _load_ui_labels() -> dict:
 
 # 默认任务名称映射
 DEFAULT_TASK_TITLES = {
+    "dsh_cycle": "DSH 门控循环",
     "main": "农场巡查",
     "profile": "个人信息",
     "friend": "好友巡查",
@@ -77,7 +78,7 @@ class TaskPanel(QWidget):
         super().__init__(parent)
         self.config = config
         labels = _load_ui_labels()
-        self._task_title_map = labels.get("task_titles", DEFAULT_TASK_TITLES)
+        self._task_title_map = {**DEFAULT_TASK_TITLES, **labels.get("task_titles", {})}
         self._task_order: list[str] = []
         self._task_widgets: dict[str, dict[str, Any]] = {}
         self._loading = True
