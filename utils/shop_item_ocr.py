@@ -61,6 +61,17 @@ class ShopItemMatch:
     parsed_items: list[ShopItem]
 
 
+@dataclass
+class ShopSeedSelection:
+    """商店种子页第一列最高品的识别结果。"""
+    name: str
+    quality: int
+    raw_name: str
+    unlock_level: int | None = None
+    center_x: int = 0
+    center_y: int = 0
+
+
 class ShopItemOCR:
     """Shop item OCR detector."""
 
@@ -299,6 +310,128 @@ class ShopItemOCR:
                 )
             )
         return results
+
+    @staticmethod
+    def _parse_quality_text(text: str) -> int | None:
+        match = re.match(r'^(\d{1,3})品$', text.strip())
+        return int(match.group(1)) if match else None
+
+    @staticmethod
+    def _parse_unlock_text(text: str) -> int | None:
+        match = re.match(r'^(\d{1,3})级解锁$', text.strip())
+        return int(match.group(1)) if match else None
+
+    def select_first_column_highest_quality(
+        self, img_bgr: np.ndarray
+    ) -> ShopSeedSelection | None:
+        """选择商店种子页第一列中品级最高且未锁定的作物。
+
+        不依赖卡片轮廓检测：直接从 OCR 文本框的坐标还原行/列。
+        锁定状态以卡片上出现「N级解锁」为准（该文字只在未解锁卡片上显示）。
+        """
+        all_items = self.ocr.detect(img_bgr, scale=1.4, alpha=1.15, beta=0.0)
+        if not all_items:
+            return None
+
+        qualities: list[tuple[int, float, float]] = []
+        unlock_labels: list[tuple[int, float, float]] = []
+        names: list[tuple[str, float, float, float]] = []
+        for item in all_items:
+            text = self._norm_name(item.text)
+            if not text:
+                continue
+            cx, cy = self._item_center(item)
+            quality = self._parse_quality_text(text)
+            if quality is not None:
+                qualities.append((quality, cx, cy))
+                continue
+            unlock_level = self._parse_unlock_text(text)
+            if unlock_level is not None:
+                unlock_labels.append((unlock_level, cx, cy))
+                continue
+            if not re.search(r'[\u4e00-\u9fff]', text):
+                continue
+            if any(
+                token in text
+                for token in ("解锁", "商店", "种子", "宠物", "道具", "稀有", "经典农场")
+            ):
+                continue
+            if float(item.score) < 0.5:
+                continue
+            names.append((text, cx, cy, float(item.score)))
+
+        if not qualities:
+            return None
+
+        # 按 x 坐标把“N品”标签分列，最左边一组即第一列。
+        qualities.sort(key=lambda entry: entry[1])
+        columns: list[list[tuple[int, float, float]]] = []
+        for entry in qualities:
+            if columns and abs(entry[1] - columns[-1][-1][1]) <= 80:
+                columns[-1].append(entry)
+            else:
+                columns.append([entry])
+        first_column = columns[0]
+        first_column.sort(key=lambda entry: entry[2])
+
+        # 用第一列行距判断“N级解锁”是否属于该行卡片。
+        if len(first_column) >= 2:
+            gaps = sorted(
+                first_column[i + 1][2] - first_column[i][2]
+                for i in range(len(first_column) - 1)
+            )
+            row_gap = gaps[len(gaps) // 2]
+        else:
+            row_gap = 150.0
+
+        candidates: list[ShopSeedSelection] = []
+        for quality, qx, qy in first_column:
+            locked = False
+            unlock_level: int | None = None
+            for level, ux, uy in unlock_labels:
+                if not (qx - 40 <= ux <= qx + 140):
+                    continue
+                if qy + 0.2 * row_gap <= uy <= qy + 0.8 * row_gap:
+                    locked = True
+                    unlock_level = level
+                    break
+            if locked:
+                continue
+
+            row_names = [
+                entry
+                for entry in names
+                if abs(entry[2] - qy) <= 25 and 0 < entry[1] - qx <= 160
+            ]
+            if not row_names:
+                continue
+            # 同一列里名字紧挨在品级标签右侧，优先按 x 距离配对，
+            # 避免相邻列的名字因几像素的 y 抖动被误选。
+            row_names.sort(key=lambda entry: (entry[1] - qx, abs(entry[2] - qy)))
+            name, nx, ny, _score = row_names[0]
+            candidates.append(
+                ShopSeedSelection(
+                    name=name,
+                    quality=quality,
+                    raw_name=name,
+                    unlock_level=unlock_level,
+                    center_x=int(nx),
+                    center_y=int(ny),
+                )
+            )
+
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda entry: entry.quality, reverse=True)
+        chosen = candidates[0]
+        logger.info(
+            "商店种子规则：第一列最高可买作物='{}' ({}品) | 候选={}",
+            chosen.name,
+            chosen.quality,
+            [(entry.name, entry.quality) for entry in candidates],
+        )
+        return chosen
 
     def find_item(self, img_bgr: np.ndarray, target_name: str, min_similarity: float = 0.70) -> ShopItemMatch:
         """查找指定名称的物品"""

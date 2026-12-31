@@ -13,6 +13,7 @@ from typing import Any, TYPE_CHECKING
 from loguru import logger
 
 from core.task_executor import TaskContext, TaskResult
+from models.config import PlantMode
 
 if TYPE_CHECKING:
     from core.bot_engine import BotEngine
@@ -38,6 +39,7 @@ class DshCycle:
             "cycle_id": 0,
             "mature_at": None,
             "remind_at": None,
+            "seed_target": None,
             "plots": [],
             "warnings": [],
             "last_actions": [],
@@ -89,6 +91,7 @@ class DshCycle:
                     "cycle_id": next_id,
                     "mature_at": None,
                     "remind_at": None,
+                    "seed_target": None,
                     "plots": [],
                     "warnings": [],
                     "last_actions": [],
@@ -150,6 +153,9 @@ class DshCycle:
 
             if not self.engine.action_executor:
                 raise RuntimeError("Bot 尚未启动，请先启动程序")
+
+            # 0) 按 DSH 规则先确定本轮买种目标（需要商店 OCR）
+            self._select_seed_target()
 
             # 1) 复用上游主流程：一键收获 + 买种/播种 + 弹窗处理
             farm_result = self.engine.check_farm()
@@ -239,6 +245,31 @@ class DshCycle:
                 if self._state["phase"] == "stopped":
                     raise RuntimeError("循环已停止")
             time.sleep(min(0.5, wait_seconds))
+
+    def _select_seed_target(self) -> str | None:
+        dsh_cfg = getattr(self.engine.config, "dsh", None)
+        rule = str(getattr(dsh_cfg, "seed_rule", "") or "").strip()
+        if rule != "shop_first_column_highest_quality":
+            return None
+        rect = self.engine._prepare_window()
+        if not rect:
+            raise RuntimeError("窗口未找到，无法扫描商店种子")
+        target = self.engine.plant.scan_shop_seed_target(rect)
+        if not target:
+            self.engine._ensure_main_scene(rect)
+            target = self.engine.plant.scan_shop_seed_target(rect)
+        if not target:
+            raise RuntimeError("商店选种失败：无法识别第一列最高品作物")
+        planting = self.engine.config.planting
+        planting.strategy = PlantMode.PREFERRED
+        planting.preferred_crop = target
+        planting.secondary_crop = ""
+        planting.tertiary_crop = ""
+        planting.warehouse_first = True
+        with self._lock:
+            self._state["seed_target"] = target
+        logger.info(f"[DSH] 本轮商店选种目标: {target}")
+        return target
 
     def _collect_maturity(self) -> tuple[list[dict[str, Any]], list[str], int]:
         plots = self.engine.config.land.plots

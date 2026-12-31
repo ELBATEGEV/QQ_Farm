@@ -1004,6 +1004,72 @@ class PlantStrategy(BaseStrategy):
                        f"播种{crop_name}", ActionType.PLANT)
             actions_done.append(f"播种{crop_name}")
 
+    def scan_shop_seed_target(self, rect: tuple) -> str | None:
+        """只读扫描商店种子页，返回第一列最高未锁定品的作物名；扫描后关闭商店。"""
+        if self.stopped:
+            return None
+        if not HAS_OCR:
+            logger.warning("商店选种扫描：OCR 模块不可用")
+            return None
+
+        self._check_and_close_info_page(rect)
+        cv_img, dets, _ = self.capture(rect)
+        if cv_img is None:
+            return None
+
+        shop_close = self.cv_detector.detect_single_template(
+            cv_img,
+            "btn_shop_close",
+            threshold=self.cv_detector.get_template_threshold("btn_shop_close"),
+        )
+        if not shop_close:
+            if self.stopped:
+                return None
+            shop_btn = self.find_any(dets, ["btn_shop"])
+            if not shop_btn:
+                logger.warning("商店选种扫描：未找到商店按钮，可能不在农场主界面")
+                return None
+            self.click(shop_btn.x, shop_btn.y, "打开商店（选种扫描）")
+            opened = False
+            for _attempt in range(5):
+                if self.stopped:
+                    return None
+                time.sleep(0.4)
+                cv_img, dets, _ = self.capture(rect)
+                if cv_img is None:
+                    continue
+                shop_close = self.cv_detector.detect_single_template(
+                    cv_img,
+                    "btn_shop_close",
+                    threshold=self.cv_detector.get_template_threshold("btn_shop_close"),
+                )
+                if shop_close:
+                    opened = True
+                    break
+            if not opened:
+                logger.warning("商店选种扫描：商店打开超时")
+                return None
+
+        selection = None
+        try:
+            if HAS_OCR:
+                shop_ocr = ShopItemOCR()
+                selection = shop_ocr.select_first_column_highest_quality(cv_img)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"商店选种扫描：OCR 失败: {exc}")
+        finally:
+            self._close_shop(rect)
+
+        if selection is None:
+            logger.warning("商店选种扫描：未识别到第一列最高品作物")
+            return None
+        logger.info(
+            "商店选种扫描：目标作物={} ({}品)",
+            selection.name,
+            selection.quality,
+        )
+        return selection.name
+
     def _buy_seeds(self, rect: tuple, crop_name: str, skip_warehouse_check: bool = False) -> str | None:
         """购买种子流程：打开商店 → OCR/模板匹配找种子 → 点击 → 确认购买
 
