@@ -236,7 +236,7 @@ class MainWindow(QMainWindow):
                 background-color: rgba(0, 0, 0, 10);
                 border: 1px dashed {Colors.BORDER};
                 border-radius: 8px;
-                color: {Colors.TEXT_DIM};
+                color: {Colors.TEXT};
                 font-size: 14px;
             }}
         """)
@@ -290,8 +290,10 @@ class MainWindow(QMainWindow):
         self.engine.config_updated.connect(lambda cfg: self._on_config_updated_filtered(self._current_instance_id, cfg))
 
     def _load_theme_mode(self) -> str:
-        value = str(self._app_settings.value("global/theme_mode", "auto") or "auto")
-        return value if value in {"auto", "light", "dark"} else "auto"
+        # 主程序的 Fusion 调色板和全局 QSS 都是浅色（白底黑字）。
+        # qFluentWidgets 若跟随系统深色主题，会在浅色卡片上画出白色文字，
+        # 因此这里固定为浅色主题。
+        return "light"
 
     def _load_mica_enabled(self) -> bool:
         value = self._app_settings.value("global/mica_enabled", False)
@@ -307,18 +309,12 @@ class MainWindow(QMainWindow):
             self.engine._check_update_async()
 
     def _apply_global_settings(self, theme_mode: str, mica_enabled: bool, *, persist: bool):
-        theme = str(theme_mode or "auto")
-        if theme not in {"auto", "light", "dark"}:
-            theme = "auto"
+        # 应用调色板和 QSS 固定为浅色，qFluentWidgets 也必须保持浅色，
+        # 否则它的标签会使用深色主题文字（白色）显示在浅色背景上。
+        theme = "light"
         self._global_theme_mode = theme
         self._global_mica_enabled = bool(mica_enabled)
-
-        if theme == "dark":
-            setTheme(Theme.DARK)
-        elif theme == "light":
-            setTheme(Theme.LIGHT)
-        else:
-            setTheme(Theme.AUTO)
+        setTheme(Theme.LIGHT)
 
         if persist:
             self._app_settings.setValue("global/theme_mode", self._global_theme_mode)

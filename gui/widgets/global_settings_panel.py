@@ -75,16 +75,16 @@ class GlobalSettingsPanel(QWidget):
         self._theme_config = OptionsConfigItem(
             "global_settings",
             "theme_mode",
-            "auto",
-            OptionsValidator(["auto", "light", "dark"]),
+            "light",
+            OptionsValidator(["light"]),
         )
         self.settings_group = SettingCardGroup("全局设置", self)
         self.theme_card = _LocalOptionsSettingCard(
             self._theme_config,
             FluentIcon.BRUSH,
             "主题",
-            "选择应用主题模式",
-            texts=["跟随系统", "浅色", "深色"],
+            "当前版本固定为浅色主题（白底黑字）",
+            texts=["浅色"],
             parent=self.settings_group,
         )
         self.mica_card = SwitchSettingCard(
@@ -150,21 +150,14 @@ class GlobalSettingsPanel(QWidget):
     def _emit_apply(self):
         if self._loading:
             return
-        theme_value = str(self.theme_card.currentValue() or "auto")
-        # 应用主题
-        if theme_value == "dark":
-            setTheme(Theme.DARK)
-        elif theme_value == "light":
-            setTheme(Theme.LIGHT)
-        else:
-            setTheme(Theme.AUTO)
+        # 应用调色板为固定浅色，qFluentWidgets 也固定浅色，避免白底白字。
+        theme_value = "light"
+        setTheme(Theme.LIGHT)
         self.apply_requested.emit(theme_value, bool(self.mica_card.isChecked()))
 
     def set_values(self, theme_mode: str, mica_enabled: bool):
         self._loading = True
-        value = str(theme_mode or "auto")
-        if value not in {"auto", "light", "dark"}:
-            value = "auto"
+        value = "light"
         self.theme_card.setValue(value)
         self.mica_card.setChecked(bool(mica_enabled))
         self._loading = False
