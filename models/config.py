@@ -222,6 +222,7 @@ class DshConfig(BaseModel):
     """DSH 对话控制与门控循环配置。"""
     enabled: bool = False
     friend_name: str = "火华"
+    own_name: str = "Z"
     friend_check_interval_seconds: int = 7200
     friend_reminder_before_seconds: int = 1800
     own_reminder_offset_seconds: int = 5

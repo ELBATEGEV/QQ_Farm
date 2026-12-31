@@ -306,6 +306,15 @@ class TaskExecutor:
             task = self._tasks.get(name)
             return bool(task and task.enabled)
 
+    def set_task_enabled(self, name: str, enabled: bool) -> bool:
+        """Set a task's enabled flag without waking it."""
+        with self._lock:
+            task = self._tasks.get(name)
+            if not task:
+                return False
+            task.enabled = bool(enabled)
+            return True
+
     def task_call(self, name: str, force_call: bool = True) -> bool:
         """立即触发任务（移植自 copilot：可选强制启用任务）"""
         if self._stop_event.is_set():

@@ -131,6 +131,15 @@ class DshCycle:
     # task runner (executor thread)
     # ------------------------------------------------------------------
     def handle_task(self, ctx: TaskContext) -> TaskResult:
+        # 桥接命令用 force_call 触发时会把任务重新启用；这里立刻关掉自动调度，
+        # 否则 dsh_cycle 会按它的 interval 在后台反复执行。
+        executor = getattr(self.engine, "_async_executor", None)
+        if executor is not None:
+            try:
+                executor.set_task_enabled("dsh_cycle", False)
+            except Exception:
+                logger.debug("[DSH] 关闭 dsh_cycle 自动调度失败", exc_info=True)
+
         with self._lock:
             action = self._pending_action
             if action is None:
@@ -158,10 +167,15 @@ class DshCycle:
             if not self.engine.action_executor:
                 raise RuntimeError("Bot 尚未启动，请先启动程序")
 
-            # 0) 按 DSH 规则先确定本轮买种目标（需要商店 OCR）
-            self._select_seed_target()
+            # 0) 场景守卫：先确认自己在自己的农场。已经打开的种子商店页
+            # 留给下面的选种扫描处理，其它好友农场/宠物页/弹窗先回退。
+            self._ensure_own_farm(allow_seed_shop=True)
 
-            # 1) 复用上游主流程：一键收获 + 买种/播种 + 弹窗处理
+            # 1) 按 DSH 规则先确定本轮买种目标（需要商店 OCR）
+            self._select_seed_target()
+            self._ensure_own_farm()
+
+            # 2) 复用上游主流程：一键收获 + 买种/播种 + 弹窗处理
             farm_result = self.engine.check_farm()
             actions_done = [
                 str(item)
@@ -175,7 +189,8 @@ class DshCycle:
             if self.engine._bot_stop_requested:
                 raise RuntimeError("Bot 已停止")
 
-            # 2) 地块巡查，读取新的成熟时间
+            # 2) 地块巡查前再次确认场景，避免在错误页面上开始巡查。
+            self._ensure_own_farm()
             self._set_phase("scanning")
             land_scan = self.engine._ensure_land_scan_task()
             if land_scan is None:
@@ -187,6 +202,8 @@ class DshCycle:
             if self.engine._bot_stop_requested:
                 raise RuntimeError("Bot 已停止")
 
+            # 地块巡查期间若误入宠物等页面，这里兜底回退；仍回不去就报错。
+            self._ensure_own_farm()
             plots_summary, warnings, remaining = self._collect_maturity()
 
             mature_at = datetime.now().astimezone() + timedelta(
@@ -214,6 +231,15 @@ class DshCycle:
 
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"[DSH] 循环动作失败: {exc}")
+            # 失败后尽量回到自己农场，避免程序停在好友/宠物等错误页面。
+            if not self.engine._bot_stop_requested:
+                try:
+                    self._activate_game_window()
+                    rect = self.engine._prepare_window()
+                    if rect and not self.engine.ensure_own_farm(rect):
+                        logger.warning("[DSH] 失败后的场景恢复未能回到自己农场")
+                except Exception:
+                    logger.debug("[DSH] 失败后的场景恢复出错", exc_info=True)
             with self._lock:
                 self._state.update(
                     {
@@ -260,6 +286,13 @@ class DshCycle:
             time.sleep(0.3)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[DSH] 激活游戏窗口失败: {exc}")
+
+    def _ensure_own_farm(self, allow_seed_shop: bool = False) -> None:
+        rect = self.engine._prepare_window()
+        if not rect:
+            raise RuntimeError("窗口未找到，无法进行场景校验")
+        if not self.engine.ensure_own_farm(rect, allow_seed_shop=allow_seed_shop):
+            raise RuntimeError("场景校验失败：无法确认当前是自己的农场")
 
     def _select_seed_target(self) -> str | None:
         dsh_cfg = getattr(self.engine.config, "dsh", None)

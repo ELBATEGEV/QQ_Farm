@@ -576,6 +576,14 @@ class LandScanTask:
             if has_removal and has_time_suffix:
                 return (cv_img, detections, True, None)
 
+        # 点击地块后没有出现预期弹窗；如果误入了宠物/图鉴等页面，
+        # 先尝试关闭并回到农场，避免一直停留在错误界面。
+        if hasattr(bot_engine, "recover_interference_page"):
+            try:
+                if bot_engine.recover_interference_page(rect):
+                    logger.warning('地块巡查: 检测到意外页面，已尝试关闭并返回农场')
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f'地块巡查: 异常页面恢复失败: {exc}')
         return None
 
     # ================================================================

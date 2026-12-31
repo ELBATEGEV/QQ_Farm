@@ -268,6 +268,254 @@ class BotEngine(QObject):
         if popup:
             popup.handle_popup(detections)
 
+    def _read_farm_owner(self, rect: tuple) -> tuple[str, str]:
+        """OCR the top-left farm header; return ('friend'|'own'|'', raw)."""
+        try:
+            import re as _re
+
+            from utils.ocr_utils import OCRTool
+
+            cv_img = self._capture_only(rect)
+            if cv_img is None:
+                return "", ""
+            h, w = cv_img.shape[:2]
+            if h <= 0 or w <= 0:
+                return "", ""
+            roi = cv_img[0:max(1, int(h * 0.32)), 0:max(1, int(w * 0.55))]
+            items = OCRTool.get_instance().detect(
+                roi, scale=1.6, alpha=1.15, beta=0.0
+            )
+            dsh_cfg = getattr(self.config, "dsh", None)
+            friend_name = getattr(dsh_cfg, "friend_name", "") or ""
+            own_name = getattr(dsh_cfg, "own_name", "") or ""
+
+            def _norm(text: str) -> str:
+                return _re.sub(r"[\s\W_]+", "", text or "", flags=_re.UNICODE).casefold()
+
+            friend_norm = _norm(friend_name)
+            own_norm = _norm(own_name)
+            raw_texts = [str(item.text) for item in items]
+            joined = _norm("".join(raw_texts))
+
+            friend_hit = ""
+            own_hit = ""
+            for raw in raw_texts:
+                norm = _norm(raw)
+                if not norm:
+                    continue
+                if friend_norm and (
+                    norm == friend_norm
+                    or (len(friend_norm) >= 2 and friend_norm in norm)
+                ):
+                    friend_hit = raw
+                if own_norm and (
+                    norm == own_norm or (len(own_norm) >= 2 and own_norm in norm)
+                ):
+                    own_hit = raw
+            if not friend_hit and friend_norm and friend_norm in joined:
+                friend_hit = friend_name
+            if not own_hit and own_norm and own_norm in joined:
+                own_hit = own_name
+            if friend_hit:
+                return "friend", friend_hit
+            if own_hit:
+                return "own", own_hit
+            return "", ""
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[DSH] 读取农场头像昵称失败: {exc}")
+            return "", ""
+
+    def recover_interference_page(self, rect: tuple) -> bool:
+        """Detect and close known non-farm pages (pet/info/mall/etc.)."""
+        if self._bot_stop_requested:
+            return False
+        try:
+            return bool(self.plant._check_and_close_info_page(rect))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[DSH] 关闭干扰页面失败: {exc}")
+            return False
+
+    def _click_friend_home(
+        self, rect: tuple, cv_img, detections: list[DetectResult]
+    ) -> bool:
+        """Click the home/return button on a friend farm."""
+        del rect
+        home_names = ("btn_home", "btn_close", "btn_rw_close", "btn_dw_back")
+        home = next((d for d in detections if d.name in home_names), None)
+        if home:
+            return self.popup.click(home.x, home.y, f"返回自己农场({home.name})")
+        h, w = cv_img.shape[:2]
+        # 好友策略在 581x1054 下使用的回家按钮兜底坐标。
+        x = int(487 * w / 581)
+        y = int(713 * h / 1054)
+        return self.popup.click(x, y, "返回自己农场(坐标兜底)")
+
+    def ensure_own_farm(
+        self,
+        rect: tuple,
+        allow_seed_shop: bool = False,
+        max_attempts: int = 5,
+    ) -> bool:
+        """Verify the game is on our own farm, recovering known wrong pages.
+
+        ``allow_seed_shop`` lets an already-open seed shop pass so the seed
+        scanner can close it; callers must run a strict check afterwards.
+        """
+        friend_markers = {
+            "btn_home",
+            "icon_steal_in_friend_detail",
+            "icon_water_in_friend_detail",
+            "icon_weed_in_friend_detail",
+            "icon_bug_in_friend_detail",
+        }
+        hard_page_markers = {
+            "btn_chongwu",
+            "btn_tujian",
+            "btn_info",
+            "btn_rw",
+            "btn_cangku",
+            "btn_haoyou",
+            "ui_shangcheng",
+        }
+        close_names = [
+            "btn_close",
+            "btn_cancel",
+            "btn_dw_back",
+            "btn_info_close",
+            "btn_rw_close",
+            "btn_shangcehng_fanhui",
+            "btn_shop_close",
+        ]
+        own_strong_markers = {
+            "btn_shop",
+            "btn_harvest",
+            "btn_zhongzi",
+            "btn_warehouse",
+            "btn_expand",
+            "btn_friend_help",
+            "btn_task",
+            "btn_一键务农",
+            "ui_goto_friend",
+        }
+        general_farm_markers = {
+            "main_goto_menu",
+            "menu_check",
+            "btn_land_left",
+            "btn_land_right",
+            "btn_land_right_2",
+            "btn_land_pop_empty",
+            "icon_land_black",
+            "icon_land_stand",
+        }
+        farm_markers = own_strong_markers | general_farm_markers
+        extra_names = sorted(
+            hard_page_markers
+            | friend_markers
+            | set(close_names)
+            | farm_markers
+        )
+
+        for attempt in range(max_attempts):
+            if self._bot_stop_requested:
+                return False
+            cv_img, detections = self._fast_capture_and_detect(
+                rect, extra_names=extra_names
+            )
+            if cv_img is None:
+                time.sleep(0.3)
+                continue
+            names = {d.name for d in detections}
+
+            if allow_seed_shop:
+                shop_close = self.cv_detector.detect_single_template(
+                    cv_img,
+                    "btn_shop_close",
+                    threshold=self.cv_detector.get_template_threshold("btn_shop_close"),
+                )
+                if shop_close:
+                    logger.info("[DSH] 场景校验：种子商店已打开，交给选种扫描")
+                    return True
+            else:
+                shop_close = self.cv_detector.detect_single_template(
+                    cv_img,
+                    "btn_shop_close",
+                    threshold=self.cv_detector.get_template_threshold("btn_shop_close"),
+                )
+                if shop_close:
+                    logger.info("[DSH] 场景校验：关闭残留的种子商店")
+                    self.popup.click(
+                        shop_close[0].x, shop_close[0].y, "关闭商店(场景恢复)"
+                    )
+                    time.sleep(0.4)
+                    continue
+
+            hard_page_open = bool(names & hard_page_markers)
+            if hard_page_open:
+                logger.warning(
+                    f"[DSH] 场景校验：检测到干扰页面 {sorted(names & hard_page_markers)}，尝试关闭"
+                )
+                if self.recover_interference_page(rect):
+                    time.sleep(0.4)
+                    continue
+
+            owner_kind = ""
+            if not hard_page_open:
+                owner_kind, owner_text = self._read_farm_owner(rect)
+                if owner_kind == "friend":
+                    logger.warning(
+                        f"[DSH] 场景校验：当前是好友农场（昵称={owner_text}），返回自己农场"
+                    )
+                    self._click_friend_home(rect, cv_img, detections)
+                    time.sleep(0.4)
+                    continue
+                if owner_kind == "" and names & friend_markers:
+                    logger.warning(
+                        f"[DSH] 场景校验：检测到好友农场标志 {sorted(names & friend_markers)}，返回自己农场"
+                    )
+                    self._click_friend_home(rect, cv_img, detections)
+                    time.sleep(0.4)
+                    continue
+
+                is_farm_view = bool(names & farm_markers)
+                if owner_kind == "own" and is_farm_view:
+                    if allow_seed_shop:
+                        logger.info("[DSH] 场景校验通过：自己农场（选种前）")
+                        return True
+                    logger.info("[DSH] 场景校验通过：自己农场")
+                    return True
+                if (
+                    owner_kind == ""
+                    and is_farm_view
+                    and not (names & friend_markers)
+                    and (names & own_strong_markers)
+                ):
+                    logger.info("[DSH] 场景校验通过（按钮）：自己农场")
+                    return True
+
+            close_btn = None
+            for close_name in close_names:
+                close_btn = next(
+                    (d for d in detections if d.name == close_name), None
+                )
+                if close_btn:
+                    break
+            if close_btn:
+                logger.info(f"[DSH] 场景校验：关闭当前弹窗 {close_btn.name}")
+                self.popup.click(
+                    close_btn.x, close_btn.y, f"关闭{close_btn.name}"
+                )
+                time.sleep(0.4)
+                continue
+
+            logger.debug(
+                f"[DSH] 场景校验未通过: attempt={attempt + 1} owner={owner_kind!r} "
+                f"names={sorted(names)[:20]}"
+            )
+            time.sleep(0.3)
+
+        logger.warning("[DSH] 场景校验失败：无法确认当前是自己的农场")
+        return False
+
     # 策略用快速截屏检测所需的额外模板
     _STRATEGY_EXTRA_TEMPLATES = [
         "btn_expand_confirm", "btn_fertilize_popup",

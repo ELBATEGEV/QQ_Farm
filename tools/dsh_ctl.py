@@ -219,11 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("start-engine", help="start the upstream bot engine").set_defaults(func=cmd_start_engine)
 
     p_cycle = sub.add_parser("cycle-start", help="start or restart the gated own-farm cycle")
-    p_cycle.add_argument("--wait-timeout", type=float, default=300.0, help="seconds to wait for scan completion")
+    p_cycle.add_argument("--wait-timeout", type=float, default=600.0, help="seconds to wait for scan completion")
     p_cycle.set_defaults(func=cmd_cycle_start)
 
     p_confirm = sub.add_parser("confirm", help="confirm harvest/plant and prepare the next cycle")
-    p_confirm.add_argument("--wait-timeout", type=float, default=300.0, help="seconds to wait for scan completion")
+    p_confirm.add_argument("--wait-timeout", type=float, default=600.0, help="seconds to wait for scan completion")
     p_confirm.set_defaults(func=cmd_confirm)
 
     sub.add_parser("stop", help="stop the bot engine and current cycle").set_defaults(func=cmd_stop)
