@@ -148,6 +148,10 @@ class DshCycle:
             if self.engine._bot_stop_requested:
                 raise RuntimeError("Bot 已停止")
 
+            # 后台截图在 PrintWindow 失败时会回退到 BitBlt，需要游戏窗口在
+            # 前台可见；否则会被程序主窗口等其他窗口遮挡。
+            self._activate_game_window()
+
             if action == "confirm":
                 self._wait_until_mature(mature_at_text)
 
@@ -245,6 +249,17 @@ class DshCycle:
                 if self._state["phase"] == "stopped":
                     raise RuntimeError("循环已停止")
             time.sleep(min(0.5, wait_seconds))
+
+    def _activate_game_window(self) -> None:
+        window_manager = getattr(self.engine, "window_manager", None)
+        if window_manager is None:
+            return
+        try:
+            activated = bool(window_manager.activate_window())
+            logger.info(f"[DSH] 激活游戏窗口: {activated}")
+            time.sleep(0.3)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[DSH] 激活游戏窗口失败: {exc}")
 
     def _select_seed_target(self) -> str | None:
         dsh_cfg = getattr(self.engine.config, "dsh", None)

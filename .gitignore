@@ -44,3 +44,6 @@ instances/update_check_cache.json
 # 配置备份文件
 instances/*/configs/config.*backup*.json
 instances/*/configs/config.before_*.json
+
+# DSH bridge runtime state
+instances/*/dsh/

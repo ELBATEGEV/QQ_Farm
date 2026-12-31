@@ -38,11 +38,23 @@ class DshBridge(threading.Thread):
         self._state_dirty = True
         self._stop = threading.Event()
         self._last_state_write = 0.0
+        self._integrity = self._current_integrity()
 
     # ------------------------------------------------------------------
     # thread loop
     # ------------------------------------------------------------------
     def run(self) -> None:
+        try:
+            logger.add(
+                str(self._dir / "bridge.log"),
+                level="DEBUG",
+                encoding="utf-8",
+                rotation="5 MB",
+                retention="7 days",
+                enqueue=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[DSH] bridge log setup failed: {exc}")
         logger.info(f"[DSH] bridge started: {self._dir}")
         # 忽略启动前遗留的命令，避免程序重启后重复执行
         stale = self._read_json(self._command_file)
@@ -80,6 +92,27 @@ class DshBridge(threading.Thread):
 
         logger.info("[DSH] bridge stopped")
 
+    @staticmethod
+    def _current_integrity() -> str:
+        """返回当前进程的完整性级别 SID，用于诊断 Low/Medium 启动问题。"""
+        try:
+            import win32api
+            import win32con
+            import win32security
+
+            token = win32security.OpenProcessToken(
+                win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
+            )
+            try:
+                level = win32security.GetTokenInformation(
+                    token, win32security.TokenIntegrityLevel
+                )
+                return win32security.ConvertSidToStringSid(level[0])
+            finally:
+                token.Close()
+        except Exception:
+            return ""
+
     def stop(self) -> None:
         self._stop.set()
 
@@ -105,6 +138,7 @@ class DshBridge(threading.Thread):
             "cycle": cycle.snapshot() if cycle is not None else None,
             "friend": None,
             "pid": os.getpid(),
+            "integrity_level": self._integrity,
         }
         self._atomic_write_json(self._state_file, payload)
 
