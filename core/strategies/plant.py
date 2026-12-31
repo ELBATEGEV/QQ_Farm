@@ -1004,6 +1004,37 @@ class PlantStrategy(BaseStrategy):
                        f"播种{crop_name}", ActionType.PLANT)
             actions_done.append(f"播种{crop_name}")
 
+    def _locate_shop_button_by_ocr(self, cv_img) -> tuple[int, int] | None:
+        """模板未识别到 btn_shop 时，用 OCR 定位底部导航的“商店”按钮。"""
+        try:
+            from utils.ocr_utils import OCRTool
+
+            items = OCRTool.get_instance().detect(
+                cv_img, scale=1.4, alpha=1.15, beta=0.0
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"商店按钮 OCR 定位失败: {exc}")
+            return None
+
+        h = int(cv_img.shape[0])
+        best: tuple[int, int] | None = None
+        for item in items:
+            text = str(item.text).replace(" ", "")
+            if "商店" not in text:
+                continue
+            xs = [p[0] for p in item.box]
+            ys = [p[1] for p in item.box]
+            cx = sum(xs) / len(xs)
+            cy = sum(ys) / len(ys)
+            # 只认底部导航栏，避免顶部“商城”等字样。
+            if cy < h * 0.55:
+                continue
+            if best is None or cy > best[1]:
+                best = (int(cx), int(cy))
+        if best is not None:
+            logger.info(f"商店按钮 OCR 定位: {best}")
+        return best
+
     def scan_shop_seed_target(self, rect: tuple) -> str | None:
         """只读扫描商店种子页，返回第一列最高未锁定品的作物名；扫描后关闭商店。"""
         if self.stopped:
@@ -1026,10 +1057,15 @@ class PlantStrategy(BaseStrategy):
             if self.stopped:
                 return None
             shop_btn = self.find_any(dets, ["btn_shop"])
-            if not shop_btn:
-                logger.warning("商店选种扫描：未找到商店按钮，可能不在农场主界面")
-                return None
-            self.click(shop_btn.x, shop_btn.y, "打开商店（选种扫描）")
+            if shop_btn:
+                shop_pos = (shop_btn.x, shop_btn.y)
+            else:
+                shop_pos = self._locate_shop_button_by_ocr(cv_img)
+                if shop_pos is None:
+                    logger.warning("商店选种扫描：未找到商店按钮，可能不在农场主界面")
+                    return None
+                logger.info("商店选种扫描：模板未命中，使用 OCR 定位商店按钮")
+            self.click(shop_pos[0], shop_pos[1], "打开商店（选种扫描）")
             opened = False
             for _attempt in range(5):
                 if self.stopped:
@@ -1129,10 +1165,15 @@ class PlantStrategy(BaseStrategy):
             return None
 
         shop_btn = self.find_any(dets, ["btn_shop"])
-        if not shop_btn:
-            logger.warning("购买流程：未找到商店按钮")
-            return None
-        self.click(shop_btn.x, shop_btn.y, "打开商店")
+        if shop_btn:
+            shop_pos = (shop_btn.x, shop_btn.y)
+        else:
+            shop_pos = self._locate_shop_button_by_ocr(cv_img)
+            if shop_pos is None:
+                logger.warning("购买流程：未找到商店按钮")
+                return None
+            logger.info("购买流程：模板未命中，使用 OCR 定位商店按钮")
+        self.click(shop_pos[0], shop_pos[1], "打开商店")
         for _ in range(20):
             if self.stopped:
                 return None
